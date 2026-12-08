@@ -35,15 +35,20 @@ no data. Output: the L1D image, a Cloud Optimized GeoTIFF (LZW, lossless) with
 the Sentinel-2 encoding: uint16 = rho * 10000 + 1000, 0 = no data, so
 rho = value * 0.0001 - 0.1.
 
-A pixel saturated in the L1C (DN 65535, the top of the uint16 range, in any
-band) has lost its colour: each band's GAIN turns the same clipped DN into a
-different reflectance, which shows as purple. The L1D writes it white instead:
-its three bands at the highest of its three reflectances.
+A pixel saturated in the L1C has lost its colour: each band's GAIN turns the
+same clipped DN into a different reflectance, which shows as purple or pink.
+The L1D writes it white instead: its three bands at the highest of its three
+reflectances. The L1C does not clip at DN 65535 only: the camera clips lower
+(about DN 43000 in the A02 products of November 2026), with the three bands at
+the same DN. So the clipping level is found in each image (find_saturation_level:
+the brightest pixels whose three bands are at the same DN), and a band at 98% of
+it or above counts as saturated. DN 65535 always does.
 """
 
 import base64
 import hashlib
 import json
+import math
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -64,6 +69,20 @@ COG_OPTIONS = dict(compress="LZW", predictor="YES", blocksize=512, overviews="AU
                    bigtiff="IF_SAFER", num_threads="ALL_CPUS")
 RENDER_PERCENTILES = (2, 98)  # display range (STAC renders, quicklooks): dark level of each band, span of the three
 SATURATED_DN = 65535          # an L1C band at the top of the uint16 range is clipped: the pixel is written white
+# The camera's own clipping level, found in each image (find_saturation_level): the pixels whose three bands are
+# all above SATURATION_SEARCH_DN and within SATURATION_EQUAL of each other (clipped, a pixel has its three bands at
+# the same DN; a white cloud does not, the band gains differ), at least SATURATION_MIN_PIXELS of them; the level is
+# the median of their highest band. A band at (1 - SATURATION_MARGIN) of the level or above counts as saturated.
+SATURATION_SEARCH_DN = 30000
+SATURATION_EQUAL = 0.03
+SATURATION_MIN_PIXELS = 1000
+SATURATION_MARGIN = 0.02
+# Pink check, on the L1D of the pixels not found saturated: green reflectance above PINK_MIN_GREEN, red and blue
+# both above PINK_RATIO x green. More than PINK_WARN_SHARE of the valid pixels: a warning in the log (the L1C may
+# clip in a way the level above does not catch). The thresholds are first settings, to be tuned on real products.
+PINK_MIN_GREEN = 0.25
+PINK_RATIO = 1.05
+PINK_WARN_SHARE = 0.001
 
 
 class ColourCorrectionError(Exception):
@@ -329,6 +348,49 @@ def display_range(counts, percentiles=RENDER_PERCENTILES):
     return [[low, min(low + max(span, 1), 65535)] for low in lows]
 
 
+def find_saturation_level(src, strip=512):
+    """
+    The DN at which the L1C image clips (the camera's ceiling), from the image itself: among the pixels whose three
+    bands are all above SATURATION_SEARCH_DN and whose highest band is within SATURATION_EQUAL of their lowest (a
+    clipped pixel has its three bands at the same DN, whatever its colour), the median of their highest band.
+    src: the L1C image, open in rasterio (bands 1, 2, 3), read in strips of rows.
+    Returns (level, n): level None when fewer than SATURATION_MIN_PIXELS such pixels (no clipping found); n the
+    number of such pixels.
+    """
+    from rasterio.windows import Window
+
+    counts = np.zeros(65536, np.int64)
+    for r0 in range(0, src.height, strip):
+        h = min(strip, src.height - r0)
+        add_equal_band_pixels(counts, src.read([1, 2, 3], window=Window(0, r0, src.width, h)))
+    return saturation_level_from_counts(counts)
+
+
+def add_equal_band_pixels(counts, dn):
+    """adds to counts (65536 int64) the highest band of the pixels of dn (3, h, w uint16) that look clipped: three
+    bands above SATURATION_SEARCH_DN, the highest within SATURATION_EQUAL of the lowest"""
+    lo, hi = dn.min(0), dn.max(0)
+    same = (lo > SATURATION_SEARCH_DN) & (hi.astype("float32") <= lo.astype("float32") * (1 + SATURATION_EQUAL))
+    if same.any():
+        counts += np.bincount(hi[same], minlength=65536)
+
+
+def saturation_level_from_counts(counts):
+    """(level, n) as find_saturation_level returns it, from the counts add_equal_band_pixels made"""
+    n = int(counts.sum())
+    if n < SATURATION_MIN_PIXELS:
+        return None, n
+    return int(np.searchsorted(np.cumsum(counts), n / 2.0)), n
+
+
+def saturation_threshold(level):
+    """the DN from which a band counts as saturated: (1 - SATURATION_MARGIN) of the clipping level found, rounded
+    down; SATURATED_DN when no level was found"""
+    if level is None:
+        return SATURATED_DN
+    return min(SATURATED_DN, int(math.floor(level * (1 - SATURATION_MARGIN))))
+
+
 def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=1024, strip=512):
     """
     Colour-corrects the L1C image tif_path with cc's method and writes the
@@ -338,11 +400,15 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
     The image is read and corrected in tiles, so memory stays small whatever
     the product size; the tiles go to a plain tiled GeoTIFF first, which
     GDAL's COG driver then rewrites as the COG. A pixel saturated in the L1C
-    (DN SATURATED_DN in any band) is written white: its three bands at the
-    highest of its three reflectances.
+    is written white: its three bands at the highest of its three
+    reflectances. Saturated: a band at saturation_threshold() of the image's
+    own clipping level (find_saturation_level) or above, or at SATURATED_DN.
+    Bright pixels that still come out pink (red and blue above green) are
+    counted, and more than PINK_WARN_SHARE of them gives a warning.
     Returns a dict of facts for the logs, the XML and the STAC entry: the
-    display range (display_range() of the pixels not saturated), the number of
-    saturated pixels and the seconds spent correcting and writing the COG.
+    display range (display_range() of the pixels not saturated), the clipping
+    level and the threshold used, the number of saturated and of pink pixels
+    and the seconds spent correcting and writing the COG.
     """
     import rasterio
     from rasterio.shutil import copy as copy_dataset
@@ -368,6 +434,7 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
     try:
         with rasterio.open(tif_path) as src:
             H, W = src.height, src.width
+            equal_counts = np.zeros(65536, np.int64)       # the clipping level, found in the first pass
             amap, f = None, 1
             if cc.needs_around:
                 f = cc.block_factor(abs(src.transform.a))
@@ -376,7 +443,10 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
                 rows_per = f * max(1, strip // f)
                 for r0 in range(0, H, rows_per):
                     h = min(rows_per, H - r0)
-                    dn = src.read([1, 2, 3], window=Window(0, r0, W, h)).astype("float32")
+                    raw = src.read([1, 2, 3], window=Window(0, r0, W, h))
+                    add_equal_band_pixels(equal_counts, raw)
+                    dn = raw.astype("float32")
+                    del raw
                     valid = valid_px(dn, src.nodata)
                     X = np.where(valid, dn * gains[:, None, None].astype("float32")
                                  + offsets[:, None, None].astype("float32"), 0.0)
@@ -389,20 +459,34 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
                 amap = cc.around_map(np.where((cnt > 0.5 * f * f)[..., None],
                                               tot / np.maximum(cnt, 1)[..., None], np.nan))
                 logger.info(f"Colour: vegetation around on {amap.shape[1]} x {amap.shape[0]} blocks of {f} x {f} pixels")
+                level, n_equal = saturation_level_from_counts(equal_counts)
+            else:
+                level, n_equal = find_saturation_level(src, strip)
+            threshold = saturation_threshold(level)
+            if level is None:
+                logger.info(f"Saturation: no clipping level in the L1C ({n_equal} pixels with three equal bands "
+                            f"above DN {SATURATION_SEARCH_DN}, {SATURATION_MIN_PIXELS} needed): only DN "
+                            f"{SATURATED_DN} counts as saturated")
+            else:
+                logger.info(f"Saturation: the L1C clips at DN {level} ({n_equal} pixels with three equal bands above "
+                            f"DN {SATURATION_SEARCH_DN}); a band at DN {threshold} or above "
+                            f"({100 * (1 - SATURATION_MARGIN):g}% of it) counts as saturated")
 
             profile = dict(driver="GTiff", width=W, height=H, count=3, dtype="uint16", nodata=NODATA_OUT,
                            crs=src.crs, transform=src.transform, tiled=True, blockxsize=512, blockysize=512,
                            photometric="RGB", BIGTIFF="IF_SAFER")
             n_tiles = -(-H // tile) * -(-W // tile)
-            done, n_valid, n_saturated = 0, 0, 0
+            done, n_valid, n_saturated, n_pink = 0, 0, 0, 0
             with rasterio.open(tiles_path, "w", **profile) as dst:
                 dst.update_tags(COLOUR_METHOD=cc.method, COLOUR_AUX_FILE=cc.name,
                                 ENCODING="uint16 = reflectance * 10000 + 1000, 0 = no data",
                                 CALIBRATION="reflectance = DN * GAIN + OFFSET, product XML Rescaling_Factors",
                                 BRIGHTNESS="as delivered" if cc.method != "CLASS_MODEL"
                                 else "close to Sentinel-2 (class model)",
-                                SATURATED=f"L1C DN {SATURATED_DN} in any band: written white, the three bands at "
-                                          "the highest of the three reflectances")
+                                SATURATED=f"L1C DN {threshold} or above in any band (the clipping level found in "
+                                          f"the image: {level if level is not None else 'none'}; DN {SATURATED_DN} "
+                                          "always): written white, the three bands at the highest of the three "
+                                          "reflectances")
                 for b, name in enumerate(("red", "green", "blue"), 1):
                     dst.set_band_description(b, name)
                 for r0 in range(0, H, tile):
@@ -417,10 +501,13 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
                             rho = dn[:, rr, cc_].T * gains + offsets
                             around = cc.around_at(amap, r0 + rr, c0 + cc_, f) if cc.needs_around else None
                             out = cc.apply(rho, around)
-                            sat = (dn[:, rr, cc_] >= SATURATED_DN).any(0)
+                            sat = (dn[:, rr, cc_] >= threshold).any(0)
                             if sat.any():       # white, not the purple the band gains give a clipped DN
                                 out[sat] = rho[sat].max(1, keepdims=True)
                                 n_saturated += int(sat.sum())
+                            g = out[:, 1]
+                            n_pink += int(((g > PINK_MIN_GREEN) & (out[:, 0] > PINK_RATIO * g)
+                                           & (out[:, 2] > PINK_RATIO * g) & ~sat).sum())
                             values = encode(out)
                             arr[:, rr, cc_] = values.T
                             for b in range(3):
@@ -431,6 +518,14 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
                         if done % 25 == 0 or done == n_tiles:
                             logger.progress(f"Colour correction: {done}/{n_tiles} tiles")
         t_corrected = time.perf_counter()
+        pink_share = n_pink / max(n_valid, 1)
+        pink_text = (f"{n_pink} bright pixels ({100 * pink_share:.3f}% of the valid pixels) come out pink in the L1D "
+                     f"(green reflectance above {PINK_MIN_GREEN}, red and blue above {PINK_RATIO} x green) without "
+                     "being found saturated")
+        if pink_share > PINK_WARN_SHARE:
+            logger.warning(f"Colour: {pink_text}: the L1C may clip below the level found; their colour is the L1C's")
+        else:
+            logger.info(f"Colour: {pink_text}")
         logger.progress("Writing the L1D image as a COG (LZW, overviews)")
         copy_dataset(str(tiles_path), str(part_path), driver="COG", **COG_OPTIONS)
         part_path.replace(out_path)
@@ -440,6 +535,7 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
             if p.exists():
                 p.unlink()
     return dict(method=cc.method, aux_file=cc.name, aux_version=cc.version, valid_pixels=n_valid,
-                saturated_pixels=n_saturated,
+                saturated_pixels=n_saturated, saturation_level=level, saturation_threshold=threshold,
+                saturation_equal_pixels=n_equal, pink_pixels=n_pink,
                 width=W, height=H, rescale=display_range(counts),
                 seconds_correction=t_corrected - t_start, seconds_cog=t_done - t_corrected)

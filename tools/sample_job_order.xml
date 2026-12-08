@@ -7,7 +7,7 @@
 <Ipf_Job_Order>
   <Ipf_Conf>
     <Processor_Name>EAGLET2_L1D_PROC</Processor_Name>
-    <Version>01.02</Version>
+    <Version>01.03</Version>
     <Logging_Level>INFO</Logging_Level>
     <Processing_Station>IRI</Processing_Station>
     <Sensing_Time>
@@ -43,7 +43,7 @@
           <List_of_File_Names count="1">
             <!-- optional: a colour AUX file that overrides the processor's own
                  (its <Method> picks LUT, CLASS_MODEL or HYBRID) -->
-            <File_Name>/data/run/IME___AXE1D_CLUT_20261017T000000_20990101T000000_20261019T112255____________O_001.xml</File_Name>
+            <File_Name>/data/run/IME___AXE1D_CLUT_20261001T000000_20990101T000000_20261204T155521____________O_001.xml</File_Name>
           </List_of_File_Names>
         </Input>
       </List_of_Inputs>

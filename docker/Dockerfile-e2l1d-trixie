@@ -1,4 +1,4 @@
-# Eaglet-2 L1C to L1D processor (EAGLET2_L1D_PROC 01.02) for the IRIDE PDGS, in the format of the PDGS
+# Eaglet-2 L1C to L1D processor (EAGLET2_L1D_PROC 01.03) for the IRIDE PDGS, in the format of the PDGS
 # build of the previous version (Dockerfile-e2cp-trixie, image ipf-ime-msi-l1cc:01.00): the same
 # production base image, user, virtual environment and folders. Build context (docker/build_image.sh
 # makes it in dist/build/ from the repository):
@@ -7,7 +7,7 @@
 #   clarity_eaglet2_fp32/                  the cloud model package (Clarity), as delivered, with its SHA256SUMS
 # The cloud model package goes to models/clarity_eaglet2_fp32 of the repository, where the processor
 # reads it, and is checked against its SHA256SUMS here. PDGS runs the image as
-#   docker run --user 1100:600 ... -v <WD>:<WD>:rw -w <WD> ipf-ime-msi-l1d:01.02 EAGLET2_L1D <WD>/JobOrder.<id>.xml
+#   docker run --user 1100:600 ... -v <WD>:<WD>:rw -w <WD> ipf-ime-msi-l1d:01.03 EAGLET2_L1D <WD>/JobOrder.<id>.xml
 
 #production base image bc5c1e7a2ec7
 # Pinned to the copy of python:3.14.8-slim-trixie that 01.01 was built on (the build of 6 Oct 2026,

@@ -3,6 +3,31 @@
 All versions of the `EAGLET2_L1D_PROC` processor. The task version stays `01.00`, so the PDGS Job Orders do not
 change between processor versions.
 
+## 01.03 (8 Dec 2026)
+
+- **Colour AUX file for the A02 products**, valid from 1 Oct 2026:
+  `IME___AXE1D_CLUT_20261001T000000_20990101T000000_20261204T155521____________O_001`. Its LUT is fitted on 28 A02
+  products (1 Oct to 29 Nov 2026) and 52 Sentinel-2 scenes from around the world; the class model and `<Method>` are
+  unchanged. Colour error against Sentinel-2 L1C (CIELAB dE): 7.6, against 11.1 as delivered, on 23 A02 scenes each
+  left out of its own fit, and 7.6 against 9.6 on 8 scenes of December 2026 not used in the fit. On six test scenes,
+  red is off by 3% on average against Sentinel-2, where the table of 01.02 had it off by 12%.
+- **Saturated pixels found at the L1C's own clipping level**: the L1C products clip bright cloud tops at about
+  DN 42900 to 44700, with the three bands at the same DN, not at 65535, so 01.02 left them pink. The processor now
+  finds the clipping level in each image (the median of its brightest pixels whose three bands are at the same DN,
+  when there are at least 1000 of them) and writes white every pixel with a band at 98% of that level or above.
+  DN 65535 always counts. The log gives the level and the number of white pixels, and counts the bright pixels that
+  still come out pink, with a warning when they are more than 0.1% of the valid pixels.
+- **Less memory on large scenes**: the image is read band by band onto the cloud model's 5 m grid, the
+  full-resolution cloud layers are made in strips and the colour correction in tiles, so the memory grows little
+  with the size of the image. Peak memory is 2.4 to 3.4 GiB on products of 88 to 105 Mpx. A 306 Mpx scene
+  (15415 x 19881 pixels), which stopped 01.02 with exit code 137 under an 8 GB memory limit, runs in 5.1 GiB and
+  about 21 minutes. The log ends with the peak memory.
+- **Tools and tests**: a tool to set the validity start of a colour AUX file, a tool that makes test L1C products of
+  any size or clipping level, and tests that the band by band reading gives the images and cloud layers of 01.02.
+
+Known limitation: in winter scenes, dry grass and brown forest keep a blue-grey cast where Sentinel-2 shows them
+pink-brown (IME08, Mount Fuji, 5 Dec 2026).
+
 ## 01.02 (24 Nov 2026)
 
 - **Cloud mask by Clarity**, a sensor-agnostic cloud model that reads each scene on a 5 m and a 15 m grid. The CLM

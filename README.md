@@ -14,10 +14,10 @@ processors.
 
 | | |
 |---|---|
-| Processor | `EAGLET2_L1D_PROC`, version **01.02** (task `EAGLET2_L1D`, version 01.00) |
+| Processor | `EAGLET2_L1D_PROC`, version **01.03** (task `EAGLET2_L1D`, version 01.00) |
 | Input | L1C RGB3 product (`1CSP__RGB3`); optionally a colour AUX file (`AXE1D_CLUT`) |
 | Output | L1D product (`1DSP__RGB3`), next to the input |
-| Docker image | `ipf-ime-msi-l1d:01.02` (Python 3.14, Debian trixie) |
+| Docker image | `ipf-ime-msi-l1d:01.03` (Python 3.14, Debian trixie) |
 | Resources | 2 CPU threads, no GPU, no network; about 6 to 10 minutes per product |
 
 ![Syracuse, IME04, 17 Oct 2026, through processor 01.02](docs/images/l1d_IME04_20261017T093952.jpg)
@@ -33,7 +33,7 @@ cloud mask and its cloud confidence, each drawn like the L1D quicklook. Five mor
 | [Interface Control Document](docs/EAGLET2_L1D_ICD.pdf) ([Word](docs/EAGLET2_L1D_ICD.docx)) | every interface with the PDGS: Docker image, Task Table, Job Order, inputs, the L1D product, log and exit codes |
 | [User Manual](docs/EAGLET2_L1D_User_Manual.pdf) ([Word](docs/EAGLET2_L1D_User_Manual.docx)) | installation, operation, using the L1D product, the auxiliary file configuration tool, troubleshooting and limitations |
 
-Both cover version 01.02 and follow the IRIDE PDGS documentation for processors.
+Both cover version 01.03 and follow the IRIDE PDGS documentation for processors.
 
 ## Contents
 
@@ -85,7 +85,7 @@ In the PDGS the processor runs inside its Docker image, started by the PDGS wrap
 
 ```bash
 docker run --user 1100:600 --cpus 2 -v <WD>:<WD>:rw -w <WD> \
-    ipf-ime-msi-l1d:01.02 EAGLET2_L1D <WD>/JobOrder.<id>.xml
+    ipf-ime-msi-l1d:01.03 EAGLET2_L1D <WD>/JobOrder.<id>.xml
 ```
 
 - **Inputs** come only from the Job Order: the L1C product zip, the logging level, the environment and processing
@@ -150,28 +150,30 @@ OFFSET from the `Rescaling_Factors` of the L1C product XML.
 | `CLASS_MODEL` | the class model: water, vegetation and built-up weights from Gaussian mixtures on the RGB triplet, one transform per class | close to Sentinel-2 |
 | `HYBRID` | the class model where it sees vegetation or water inside its training range, the LUT elsewhere | as delivered |
 
-**Saturated pixels.** Where the L1C is saturated (DN 65535 in any band, the bright cores of clouds), the bands'
-gains turn the same clipped value into different reflectances, which shows as purple. The L1D writes such a pixel
-white, its three bands at the highest of its reflectances; the log gives their number.
+**Saturated pixels.** Where the L1C is saturated (the bright cores of clouds), the bands' gains turn the same
+clipped value into different reflectances, which shows as pink or purple. The L1C clips below DN 65535, at about
+DN 42900 to 44700, with the three bands at the same DN. The processor finds this clipping level in each image, from
+its brightest pixels whose three bands are at the same DN, and writes white every pixel with a band at 98% of that
+level or above, or at DN 65535: its three bands at the highest of its reflectances. The log gives the level and the
+number of such pixels.
 
 **Configuration.** Everything the colour step uses is in one colour AUX file (`AXE1D_CLUT`, Earth Explorer XML):
 the LUT, the class model and `<Method>`, which selects one. The processor carries its own in [`aux/`](aux/),
-`IME___AXE1D_CLUT_20261017T000000_20990101T000000_20261019T112255____________O_001`, valid from 17 Oct 2026. A
+`IME___AXE1D_CLUT_20261001T000000_20990101T000000_20261204T155521____________O_001`, valid from 1 Oct 2026. A
 colour AUX file given in the Job Order overrides it, bare or zipped as PDGS archives AUX files, so a new LUT reaches
 operations without a new Docker image. The tables and the class model are protected by SHA-256 checksums; the file
 used is named in the log, in the image's tags, in the XML's `AUXILIARY_FILE` and in the STAC.
 
-The built-in LUT was fitted on seven A01 products of 17 and 18 Oct 2026 (IME01 to IME04 and IME08) against
-Sentinel-2 L1C:
+The built-in LUT was fitted on 28 A02 products of 1 Oct to 29 Nov 2026 and 52 Sentinel-2 scenes from around the
+world. Its colour error against Sentinel-2 L1C (CIELAB dE, lower is better):
 
-| | Colour error (CIELAB dE, lower is better) | Vegetation shown green |
+| | 23 A02 scenes of Oct and Nov 2026, each left out of the fit | 8 A02 scenes of Dec 2026, not in the fit |
 |---|---|---|
-| as delivered | 9.08 | 34% |
-| previous LUT (fitted on A00 products) | 20.1 | 72% |
-| **A01 LUT (built in)** | **7.42** | **86%** |
+| as delivered | 11.1 | 9.6 |
+| **A02 LUT (built in)** | **7.6** | **7.6** |
 
-The products side by side with Sentinel-2 are in [`docs/colour_lut.md`](docs/colour_lut.md). The LUT is fitted
-offline with the tools in [`tools/`](tools/README.md).
+The earlier A01 LUT of versions 01.01 and 01.02 is shown product by product with Sentinel-2 in
+[`docs/colour_lut.md`](docs/colour_lut.md). The LUT is fitted offline with the tools in [`tools/`](tools/README.md).
 
 ## Examples
 
@@ -194,8 +196,8 @@ North coast of Sicily, overcast:
 
 ![North coast of Sicily, IME07, 20 Oct 2026, through processor 01.02](docs/images/l1d_IME07_20261020T100518.jpg)
 
-Southern Tyrrhenian Sea, almost all cloud; the brightest cloud tops are pink already in the L1C, with no
-saturated pixel:
+Southern Tyrrhenian Sea, almost all cloud; the brightest cloud tops are pink already in the L1C, which clips them
+below DN 65535 (from version 01.03 they are white):
 
 ![Southern Tyrrhenian Sea, IME06, 21 Oct 2026, through processor 01.02](docs/images/l1d_IME06_20261021T093605.jpg)
 
@@ -276,6 +278,7 @@ context.
 
 | Version | Date | Changes |
 |---|---|---|
+| 01.03 | 8 Dec 2026 | colour AUX file for the A02 products, valid from 1 Oct 2026; saturated pixels found at the L1C's own clipping level; less memory on large scenes |
 | 01.02 | 24 Nov 2026 | cloud mask by Clarity; saturated pixels white; new quicklook stretch; lower memory peak; built-in colour AUX file valid from 17 Oct 2026 |
 | 01.01 | 20 Oct 2026 | reads the colour AUX file as PDGS gives it (zipped) and checks it first; cloud where the cloud confidence is at least 0.5; the A01 LUT built in |
 | 01.00 | Oct 2026 | first version for PDGS |

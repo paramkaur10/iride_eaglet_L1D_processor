@@ -14,14 +14,15 @@
        correction. The Version is also written in the STAC of the product
        (processing:software) and is the tag of the Docker image. -->
   <Processor_Name>EAGLET2_L1D_PROC</Processor_Name>
-  <Version>01.02</Version>
+  <Version>01.03</Version>
   <!-- Largest L1C RGB3 product observed so far is ~1.3GB. The product is
        held unzipped, renamed and re-zipped; the L1D image is first written
        as a plain GeoTIFF (uint16, 3 bands), then as the COG that replaces
        the L1C image. TODO: measure on the largest product and tighten -->
   <Min_Disk_Space units="MB">8192</Min_Disk_Space>
-  <!-- With 2 CPUs, 01.02 takes about 6.5 to 9.5 minutes per product (real
-       products of Oct 2026, cloud mask about 5 to 8 minutes of it). The
+  <!-- With 2 CPUs, 01.03 takes about 6 to 10 minutes per product (real
+       products of Oct and Nov 2026, cloud mask about 4.5 to 8.5 minutes of
+       it), and about 21 minutes for a scene of 15415 x 19881 pixels. The
        processor logs the time of each step ("Processing times").
        TODO: measure on the largest product and tighten -->
   <Processing_Timeout units="sec">3600</Processing_Timeout>

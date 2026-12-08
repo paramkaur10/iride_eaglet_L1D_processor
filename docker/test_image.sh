@@ -18,7 +18,8 @@
 # leaves the AUX file out of the Job Order, so the processor uses its own. The Job Order's processing baseline
 # for the L1D name is the input product's (BASELINE=<A01 or other> sets another).
 # Unattended: prints PASS or FAIL for each check and exits with 0 only when all of them pass.
-# DOCKER=podman runs it with Podman.
+# DOCKER=podman runs it with Podman. MEMORY=<limit> (e.g. 8g) runs the container with that much memory and no
+# swap, as a memory-limited PDGS node would: over it the kernel stops the run with exit code 137.
 set -uo pipefail
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
@@ -177,7 +178,7 @@ else
 fi
 
 # --- the run: the docker run of PDGS, plus --network none --read-only ---
-echo "Image $IMAGE, task $TASK $TASK_VERSION, $CPUS CPUs"
+echo "Image $IMAGE, task $TASK $TASK_VERSION, $CPUS CPUs${MEMORY:+, memory limit $MEMORY}"
 echo "Job Order: processing baseline $BASELINE, colour AUX file ${AUX_FILE:-none (the processor uses its own, $AUX_ID)}"
 echo "Working directory $WD"
 echo "Log $LOG"
@@ -186,6 +187,7 @@ T0=$(date +%s)
     --ulimit nofile=1024:1024 \
     --init \
     --cpus "$CPUS" \
+    ${MEMORY:+--memory "$MEMORY" --memory-swap "$MEMORY"} \
     --network none \
     --read-only \
     -v "$WD:$WD:rw" \
@@ -311,8 +313,8 @@ sys.exit(0 if same else 1)' "/vsizip//zips_a/$a.zip/$a/IMG_DATA/$a.tif" "/vsizip
 fi
 
 echo
-grep -E "Colour correction: method|Saturated in the L1C|Quicklook stretch|Processing times" "$LOG" \
-    | sed 's/^.* : //'
+grep -E "Colour correction: method|Saturation:|Saturated in the L1C|come out pink|Quicklook stretch|Processing times|Peak memory" \
+    "$LOG" | sed 's/^.* : //'
 echo
 if [ "$FAILED" -eq 0 ]; then
     echo "ALL CHECKS PASSED"

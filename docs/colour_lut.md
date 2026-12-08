@@ -1,12 +1,13 @@
 # The A01 colour LUT
 
-The built-in LUT (`aux/`) against Sentinel-2 L1C, on the seven A01 products it was fitted on (mean of the seven):
+The LUT built into versions 01.01 and 01.02 against Sentinel-2 L1C, on the seven A01 products it was fitted on
+(mean of the seven). From 01.03 the built-in LUT is the A02 one (README, Colour correction).
 
 | | Colour error (CIELAB dE, lower is better) | Vegetation shown green |
 |---|---|---|
 | as delivered | 9.08 | 34% |
 | previous LUT (7 Oct 2026, fitted on A00 products) | 20.1 | 72% |
-| **A01 LUT, one balance (built in)** | **7.42** | **86%** |
+| **A01 LUT, one balance (built into 01.01 and 01.02)** | **7.42** | **86%** |
 | A01 LUT, a balance per satellite (not used) | 7.37 | 83% |
 
 One colour balance fits every satellite measured (IME01 to IME04): a balance per satellite does no better.

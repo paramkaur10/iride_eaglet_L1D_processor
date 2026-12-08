@@ -12,11 +12,15 @@ Docker build context nor in GitHub's Download ZIP. Clone the repository to get t
 | `build_colour_aux.py` | turns a LUT-only AUX file (version 3) and the class model script into the version 4 AUX file the processor reads |
 | `lut_panels.py` | each product side by side: L1C, L1D with the current LUT, L1D with the new LUT, Sentinel-2 |
 | `lut_previews.py` | whole-scene previews of a LUT build: as delivered, current LUT, new LUT, Sentinel-2 |
+| `lut_blend.py` | mixes of the current LUT and a new one, scored as `build_lut_v4.py` scores, and the AUX file of the one chosen |
+| `aux_validity.py` | a colour AUX file with another validity start, under the name that goes with it |
+| `shadow_check.py` | an L1D against Sentinel-2 of the same day, red, green and blue by brightness: shadows and dark ground |
 | `inspect_l1c.py` | what a folder of L1C products holds, batch by batch, and whether their radiometric coefficients agree |
 | `lut_tool.sh`, `docker/` | the tools image (the 01.01 processor image plus opencv, requests and matplotlib) and the script that runs a tool in it |
 | **Running the processor** | |
 | `make_job_order.py`, `sample_job_order.xml` | a Job Order for a local test run of the processor |
 | `run_l1d.sh` | runs L1C products through the processor's image as PDGS does, with a given colour AUX file |
+| `make_test_l1c.py` | a test L1C of any size from a real one (the memory test of a large scene), optionally clipped as the camera clips |
 | **Comparing and showing L1D products** | |
 | `compare_l1d.py` | two L1D products of the same L1C, file by file: what differs, and how much their cloud masks agree |
 | `compare_panels.py` | two L1D versions of the same products side by side: quicklooks, cloud masks, cloud confidence and 2 km zooms where they differ |
@@ -30,7 +34,7 @@ for example:
 
 ```bash
 docker run --rm -i --network none -v <folder A>:/a:ro -v <folder B>:/b:ro \
-    ipf-ime-msi-l1d:01.02 python - /a /b < tools/compare_l1d.py
+    ipf-ime-msi-l1d:01.03 python - /a /b < tools/compare_l1d.py
 ```
 
 `readme_figure.py` runs in the processor's image; to download Sentinel-2 when no LUT build has it on disk

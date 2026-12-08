@@ -8,9 +8,11 @@ What may differ:
     name of the colour AUX file (from 01.02 the built-in one is valid from 17 Oct 2026; same tables);
   - the cloud mask (CLM), the cloud confidence (COM) and the cloud numbers of the STAC: compared at the end
     (format, class shares, how much the two agree);
-  - between 01.01 and a later version only: the L1D image where the later one writes saturated L1C pixels
-    white (every pixel that differs must have its three bands equal there), the quicklooks (the new stretch)
-    and the STAC display range (renders rescale).
+  - between two versions, the later one 01.02 or newer: the L1D image where the later one writes saturated L1C
+    pixels white (every pixel that differs must have its three bands equal there): 01.02 writes DN 65535 white,
+    01.03 also the L1C's own clipping level. Where such pixels differ, the quicklooks and the STAC display range
+    (renders rescale) may differ too, as they leave saturated pixels out;
+  - between 01.01 and a later version: the quicklooks and the display range in any case (the new stretch).
 Anything else that differs is reported as unexpected.
 
     python tools/compare_l1d.py <L1D A> <L1D B>
@@ -18,7 +20,7 @@ Anything else that differs is reported as unexpected.
 each an L1D zip, or a folder holding one (e.g. a working directory of docker/test_image.sh). Exits with
 0 when nothing unexpected differs. Needs numpy and rasterio, as in the processor's image:
     docker run --rm -i --network none -v <folder A>:/a:ro -v <folder B>:/b:ro \
-        ipf-ime-msi-l1d:01.02 python - /a /b < tools/compare_l1d.py
+        ipf-ime-msi-l1d:01.03 python - /a /b < tools/compare_l1d.py
 """
 import json
 import re
@@ -123,14 +125,16 @@ def main(a_path, b_path):
     va, vb = version(za, ida), version(zb, idb)
     print(f"A: {ida} (processor {va})\nB: {idb} (processor {vb})")
     print(f"colour AUX file: A {aux_file(za, ida)}\n                 B {aux_file(zb, idb)}\n")
-    later = min(va, vb) <= "01.01" < max(va, vb)        # 01.01 against 01.02 or later: white pixels, new stretch
+    stretch = min(va, vb) <= "01.01" < max(va, vb)      # 01.01 against 01.02 or later: the new stretch
+    white_ok = va != vb and max(va, vb) >= "01.02"      # white saturated pixels in the later one: 01.02, 01.03
     problems, expected = 0, set()
+    white_seen = False                                  # pixels made white: quicklooks and display range may follow
 
     only = sorted(set(fa) ^ set(fb))
     print("files: " + ("the same in both" if not only else f"DIFFERENT, only in one: {only}"))
     problems += bool(only)
 
-    for rel in sorted(set(fa) & set(fb)):
+    for rel in sorted(set(fa) & set(fb), key=lambda r: (not r.startswith("IMG_DATA/"), r)):   # the image first
         a, b = za.read(fa[rel]), zb.read(fb[rel])
         a_txt, b_txt = (AUX_NAME.sub(b"<AUX>", x.replace(ida.encode(), b"<ID>").replace(idb.encode(), b"<ID>"))
                         for x in (a, b))
@@ -145,12 +149,14 @@ def main(a_path, b_path):
                 problems += 1
             elif n == 0:
                 print(f"  same px   {rel} (file bytes differ, pixels identical)")
-            elif rel.startswith("IMG_DATA/") and later and (grey_a or grey_b):
+            elif rel.startswith("IMG_DATA/") and white_ok and (grey_a or grey_b):
                 print(f"  expected  {rel}: {n} pixels differ, all of them white in {'B' if grey_b else 'A'} "
                       f"(saturated in the L1C)")
                 expected.add("the white pixels")
-            elif rel.startswith("PREVIEW/") and later:
-                print(f"  expected  {rel}: the quicklook stretch of 01.02")
+                white_seen = True
+            elif rel.startswith("PREVIEW/") and (stretch or white_seen):
+                print(f"  expected  {rel}: " + ("the quicklook stretch of 01.02" if stretch
+                                                 else "the saturated pixels, white"))
                 expected.add("the quicklooks")
             else:
                 print(f"  DIFFERENT {rel}: {n} pixels differ")
@@ -158,11 +164,11 @@ def main(a_path, b_path):
         elif rel.endswith(".json") and rel.count("/") == 0:
             sa, sb = flat(json.loads(a_txt)), flat(json.loads(b_txt))
             keys = [k for k in sorted(set(sa) | set(sb)) if sa.get(k) != sb.get(k)]
-            stretch = [k for k in keys if later and STAC_STRETCH.search(k)]
-            unexpected = [k for k in keys if not STAC_ALWAYS.search(k) and k not in stretch]
+            display = [k for k in keys if (stretch or white_seen) and STAC_STRETCH.search(k)]
+            unexpected = [k for k in keys if not STAC_ALWAYS.search(k) and k not in display]
             print(f"  {'stac ok' if not unexpected else 'DIFFERENT'} {rel}: {len(keys) - len(unexpected)} fields "
                   f"differ as expected (times, version, checksums, cloud numbers"
-                  + (", display range" if stretch else "") + ")"
+                  + (", display range" if display else "") + ")"
                   + (f"; UNEXPECTED: {unexpected}" if unexpected else ""))
             problems += bool(unexpected)
             print(f"            eo:cloud_cover: A {sa.get('properties.eo:cloud_cover')}, "
@@ -203,6 +209,8 @@ def main(a_path, b_path):
             print(f"  {name}: {shares}; cloud = COM >= 5000: {'yes' if rule else 'NO'}; values "
                   f"{sorted(int(x) for x in np.unique(c))}")
             problems += not rule
+        print(f"  CLM identical: {'yes' if np.array_equal(ca, cb) else 'no'}; "
+              f"COM identical: {'yes' if np.array_equal(ma, mb) else 'no'}")
         same_nodata = np.array_equal(ca == 0, cb == 0)
         print(f"  no data in the same place: {'yes' if same_nodata else 'NO'}")
         problems += not same_nodata

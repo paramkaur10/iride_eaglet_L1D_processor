@@ -54,7 +54,7 @@ MAGENTA = (255, 0, 255)
 UP, DOWN = np.array([255, 60, 60.0]), np.array([60, 140, 255.0])     # B minus A: B higher, A higher
 DIFF_FULL = 0.5                # a confidence difference this big shows at full colour
 VIRIDIS = np.array([(68, 1, 84), (59, 82, 139), (33, 145, 140), (94, 201, 98), (253, 231, 37)], float)
-MODEL = {"01.02": "Clarity"}          # the cloud model of a version, where it is worth naming
+MODEL = {"01.02": "Clarity", "01.03": "Clarity"}          # the cloud model of a version, where it is worth naming
 NAMES = {1: "clear", 2: "thick", 3: "thin", 4: "shadow"}
 
 

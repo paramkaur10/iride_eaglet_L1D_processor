@@ -19,7 +19,8 @@ The L1D product, <NEW_ID> (the L1C ID with 1CSP -> 1DSP, the generation time of 
 processing baseline from the Job Order), keeps the L1C layout, renamed throughout:
     IMG_DATA/<NEW_ID>.tif        the L1D image, in place of the L1C one: colour-corrected RGB, Cloud
                                  Optimized GeoTIFF, LZW, uint16 = reflectance x 10000 + 1000, 0 = no data;
-                                 white where the L1C is saturated
+                                 white where the L1C is saturated (a band at its clipping level, found in the
+                                 image itself, or at DN 65535)
     AUX_DATA/<NEW_ID>.CLM.tif    cloud mask: 0 no data, 1 clear, 2 thick cloud, 3 thin cloud, 4 cloud shadow
     AUX_DATA/<NEW_ID>.COM.tif    cloud confidence: probability of thick plus thin cloud, x 10000
     AUX_DATA/<NEW_ID>.CLM.json   class legend
@@ -36,8 +37,10 @@ read and checked first: without a usable one there is no L1D image, exit code 25
 """
 
 import atexit
+import ctypes
 import json
 import os
+import resource
 import shutil
 import sys
 import time
@@ -106,33 +109,22 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 _SRC_DIR = _PROCESSOR_ROOT / "src"
 sys.path.insert(0, str(_SRC_DIR))
 
-import numpy as np
-
 from iride_eaglet_processor.job_order import parse_job_order, JobOrderError
 from iride_eaglet_processor.pdgs_logger import PdgsLogger
 from iride_eaglet_processor.product_naming import (derive_output_product_id, rename_product_in_place,
                                                    update_json_references, ProductNamingError)
 
-from iride_eaglet_processor.raster_reader import read_product, NODATA_VALUE
-from iride_eaglet_processor.footprint import get_valid_footprint
-from iride_eaglet_processor.resampling import (
-    downsample_to_target_resolution,
-    upsample_prob_stack,
-)
+from iride_eaglet_processor.raster_reader import read_downsampled
+from iride_eaglet_processor.resampling import downsample_to_target_resolution
 from iride_eaglet_processor.inference import CloudModel, limit_threads, MODEL_DIR
-from iride_eaglet_processor.masks import (
-    probs_to_four_class_map,
-    probs_to_cloud_confidence,
-    save_clm_output,
-    save_com_output,
-)
-from iride_eaglet_processor.stats import compute_cloud_stats
+from iride_eaglet_processor.masks import full_resolution_cloud_layers, save_clm_output, save_com_uint16
+from iride_eaglet_processor.stats import clm_class_counts, cloud_stats_from_counts
 from iride_eaglet_processor.metadata import save_clm_legend, enrich_sidecar_json, refresh_file_info
 from iride_eaglet_processor.calibration import find_product_xml, set_l1d_image_in_xml
 from iride_eaglet_processor.product_xml import set_l1d_header_in_xml
 from iride_eaglet_processor.previews import make_l1d_previews, point_kml_at_renamed_files
 from iride_eaglet_processor.colour_correction import (
-    ColourCorrection, ColourCorrectionError, write_colour_product, L1D_GAIN, L1D_OFFSET, SATURATED_DN,
+    ColourCorrection, ColourCorrectionError, write_colour_product, L1D_GAIN, L1D_OFFSET,
 )
 
 
@@ -142,7 +134,7 @@ from iride_eaglet_processor.colour_correction import (
 # PROCESSOR_VERSION is also written in the STAC of the product
 # (processing:software) and is the tag of the Docker image.
 PROCESSOR_NAME = "EAGLET2_L1D_PROC"
-PROCESSOR_VERSION = "01.02"
+PROCESSOR_VERSION = "01.03"
 TASK_NAME = "EAGLET2_L1D"
 TASK_VERSION = "01.00"
 
@@ -202,6 +194,18 @@ def zip_product(product_root, output_zip_path, logger):
 
 
 INFERENCE_DEVICE = "cpu"       # the processor runs on CPU only (see CUDA_VISIBLE_DEVICES above)
+
+
+def release_freed_memory():
+    """
+    Hands the memory the step just done has freed back to the system. The C library keeps freed memory for later
+    use, scattered; the next step then takes more, and the run's peak is the two added together. Only where the C
+    library is glibc (the Docker image); elsewhere nothing happens.
+    """
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 
 def load_cloud_model(logger):
@@ -265,8 +269,8 @@ def make_l1d_image(product, cc, logger):
                 f"method {info['method']}; colour correction {info['seconds_correction']:.1f} s, "
                 f"COG writing {info['seconds_cog']:.1f} s")
     share = 100.0 * info["saturated_pixels"] / max(info["valid_pixels"], 1)
-    logger.info(f"Saturated in the L1C (DN {SATURATED_DN} in a band): {info['saturated_pixels']} pixels "
-                f"({share:.3f}%), written white")
+    logger.info(f"Saturated in the L1C (DN {info['saturation_threshold']} or above in a band): "
+                f"{info['saturated_pixels']} pixels ({share:.3f}%), written white")
     return info
 
 
@@ -291,24 +295,19 @@ def process_product(input_zip_path, cc, model, logger, timer, environment=None, 
     json_path = old_product_root / f"{old_scene_id}.json"
     timer.mark("unzip")
 
-    # --- read + calibrate ---------------------------------------------------
-    product = read_product(old_product_root, json_path, logger)
-    image = product["image"]
+    # --- read + calibrate, band by band, straight onto the cloud model's grid ---------
+    # The full-resolution image is never held whole: each band is calibrated and downsampled at once, and only
+    # the valid pixels are kept at full resolution (the colour step reads the image again, tile by tile).
+    product = read_downsampled(old_product_root, json_path, logger, INFERENCE_RESOLUTION)
+    img_inf = product.pop("image_inf")
+    valid_full = product.pop("valid")
     profile = product["profile"]
     src_resolution = product["resolution"]
-
-    orig_h, orig_w, _ = image.shape
+    orig_h, orig_w = product["shape"]
+    release_freed_memory()
     timer.mark("read + calibrate")
 
-    # --- footprint + resample -------------------------------------------------
-    valid_full = get_valid_footprint(image, nodata_value=NODATA_VALUE)
     logger.info(f"Valid pixels at native resolution: {int(valid_full.sum())}")
-
-    image_chw = np.transpose(image, (2, 0, 1))
-
-    img_inf = downsample_to_target_resolution(
-        image_chw, src_res=src_resolution, dst_res=INFERENCE_RESOLUTION,
-    )
     valid_inf = downsample_to_target_resolution(
         valid_full.astype("float32")[None, :, :],
         src_res=src_resolution, dst_res=INFERENCE_RESOLUTION,
@@ -317,56 +316,47 @@ def process_product(input_zip_path, cc, model, logger, timer, environment=None, 
     img_inf[:, ~valid_inf] = 0
     logger.info(f"Inference shape: {img_inf.shape}")
 
-    # The full-resolution image is no longer needed (the colour step reads the
-    # product again, tile by tile): freed before the model runs, which lowers
-    # the memory peak of the cloud step.
-    del image, image_chw
-    product.pop("image", None)
-
     # --- inference (full scene: tiles blended, the 5 m and 15 m readings averaged) ---
     logger.progress("Running full-scene cloud model inference (Clarity)")
     img_inf /= 10000.0      # reflectance x 10000 -> reflectance, as before: the model reads reflectance
     probs_inf, nothing = model.probabilities(img_inf)
+    del img_inf
 
     no_reading = ~valid_inf | nothing      # nothing: where the model read no data
     probs_inf[:, no_reading] = 0.0
     probs_inf[0, no_reading] = 1.0
+    del nothing, no_reading, valid_inf
+    release_freed_memory()
 
-    probs_full = upsample_prob_stack(probs_inf, orig_h, orig_w)
-    probs_full[:, ~valid_full] = 0.0
-    probs_full[0, ~valid_full] = 1.0
+    # --- CLM and COM at full resolution, one class probability at a time ------------------
+    # the probabilities are handed over in a list, with no other reference kept here: freed once copied
+    handover = [probs_inf]
+    del probs_inf
+    clm, com = full_resolution_cloud_layers(handover, valid_full)
+    del valid_full
 
-    four_class = probs_to_four_class_map(probs_full)
-    conf = probs_to_cloud_confidence(probs_full)
-
-    four_class[~valid_full] = 0
-    conf[~valid_full] = 0.0
-
-    stats = compute_cloud_stats(four_class, valid_mask=valid_full)
+    stats = cloud_stats_from_counts(clm_class_counts(clm), clm.size)
     logger.info(f"Cloud stats: {stats}")
     cloud_cover_pct = stats["cloud_pct"]
-
-    four_class_out = (four_class.astype("uint16") + 1).astype("uint8")
-    four_class_out[~valid_full] = 0
 
     # --- write the cloud outputs, still under the OLD (L1C) name -------------------
     clm_path = aux_data_path / f"{old_scene_id}.CLM.tif"
     com_path = aux_data_path / f"{old_scene_id}.COM.tif"
 
     logger.info(f"Writing CLM: {clm_path.name}")
-    save_clm_output(clm_path, four_class_out, profile)
+    save_clm_output(clm_path, clm, profile)
 
     logger.info(f"Writing COM: {com_path.name}")
-    save_com_output(com_path, conf, profile)
+    save_com_uint16(com_path, com, profile)
+    del clm, com
+    release_freed_memory()
 
     legend_path = aux_data_path / f"{old_scene_id}.CLM.json"
     save_clm_legend(legend_path, logger)
     timer.mark("cloud mask")
 
     # --- the L1D image: colour correction, after the cloud mask ---------------------
-    # The full-resolution arrays of the cloud step are no longer needed; free
-    # them first. The colour step reads the image again tile by tile.
-    del img_inf, probs_inf, nothing, no_reading, probs_full, four_class, conf, four_class_out, valid_full
+    # The colour step reads the image again tile by tile.
     l1d = make_l1d_image(product, cc, logger)
     timer.mark("colour correction", last_part=("COG writing", l1d["seconds_cog"]))
 
@@ -416,6 +406,9 @@ def process_product(input_zip_path, cc, model, logger, timer, environment=None, 
     logger.info(f"Image {orig_w} x {orig_h} pixels ({orig_w * orig_h / 1e6:.0f} Mpx), colour method "
                 f"{l1d['method']}, {CPU_THREADS} CPU threads ({_AVAILABLE_CPUS} CPUs available)")
     logger.info(f"Processing times (s): {timer.summary()}")
+    # the most memory the run held (resident; ru_maxrss is in KiB on Linux): to set the memory a node needs
+    logger.info(f"Peak memory: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20:.2f} GiB resident "
+                f"({orig_w * orig_h / 1e6:.0f} Mpx)")
     return output_zip_path
 
 
