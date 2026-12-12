@@ -9,7 +9,7 @@ venv/
 .ipynb_checkpoints/
 .DS_Store
 
-# the cloud model package (Clarity): not versioned, see models/README.md
+# the model packages (cloud model, colour residual model): not versioned, see models/README.md
 models/*
 !models/README.md
 

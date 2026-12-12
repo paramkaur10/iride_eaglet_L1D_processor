@@ -1,13 +1,14 @@
-# Eaglet-2 L1C to L1D processor (EAGLET2_L1D_PROC 01.03) for the IRIDE PDGS, in the format of the PDGS
+# Eaglet-2 L1C to L1D processor (EAGLET2_L1D_PROC 01.04) for the IRIDE PDGS, in the format of the PDGS
 # build of the previous version (Dockerfile-e2cp-trixie, image ipf-ime-msi-l1cc:01.00): the same
 # production base image, user, virtual environment and folders. Build context (docker/build_image.sh
 # makes it in dist/build/ from the repository):
 #   iride_eaglet_processor_v2-main.zip     the repository as a zip (its name sets the folder in the image)
 #   Eaglet-2-L1D-requirements-trixie.txt   the Python packages (docker/ in the repository)
 #   clarity_eaglet2_fp32/                  the cloud model package (Clarity), as delivered, with its SHA256SUMS
-# The cloud model package goes to models/clarity_eaglet2_fp32 of the repository, where the processor
-# reads it, and is checked against its SHA256SUMS here. PDGS runs the image as
-#   docker run --user 1100:600 ... -v <WD>:<WD>:rw -w <WD> ipf-ime-msi-l1d:01.03 EAGLET2_L1D <WD>/JobOrder.<id>.xml
+#   colour_residual_eaglet2_fp32/          the colour residual model package (TrackC-v2), with its SHA256SUMS
+# The model packages go to models/clarity_eaglet2_fp32 and models/colour_residual_eaglet2_fp32 of the repository, where the processor
+# reads them, and each is checked against its SHA256SUMS here. PDGS runs the image as
+#   docker run --user 1100:600 ... -v <WD>:<WD>:rw -w <WD> ipf-ime-msi-l1d:01.04 EAGLET2_L1D <WD>/JobOrder.<id>.xml
 
 #production base image bc5c1e7a2ec7
 # Pinned to the copy of python:3.14.8-slim-trixie that 01.01 was built on (the build of 6 Oct 2026,
@@ -29,6 +30,9 @@ RUN sed -i "1s|.*|#!/opt/ipf-ime-msi-l1d/Eaglet2VEnv/bin/python3|" /opt/ipf-ime-
 # the cloud model package, as delivered, where the processor reads it; checked against its own SHA256SUMS
 COPY --chown=1100:600 clarity_eaglet2_fp32/ /opt/ipf-ime-msi-l1d/iride_eaglet_processor_v2-main/models/clarity_eaglet2_fp32/
 RUN cd /opt/ipf-ime-msi-l1d/iride_eaglet_processor_v2-main/models/clarity_eaglet2_fp32 && sha256sum -c SHA256SUMS
+# the colour residual model package (TrackC-v2), as delivered; checked against its own SHA256SUMS
+COPY --chown=1100:600 colour_residual_eaglet2_fp32/ /opt/ipf-ime-msi-l1d/iride_eaglet_processor_v2-main/models/colour_residual_eaglet2_fp32/
+RUN cd /opt/ipf-ime-msi-l1d/iride_eaglet_processor_v2-main/models/colour_residual_eaglet2_fp32 && sha256sum -c SHA256SUMS
 ENV PATH=/opt/ipf-ime-msi-l1d/Eaglet2VEnv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1
 RUN python -m compileall -q /opt/ipf-ime-msi-l1d/iride_eaglet_processor_v2-main
@@ -45,5 +49,7 @@ from iride_eaglet_processor.inference import CloudModel; \
 model = CloudModel(); print('cloud model:', model.describe()); \
 probs, nothing = model.probabilities(np.full((3, 300, 300), 0.1, 'float32')); \
 assert probs.shape == (4, 300, 300) and not nothing.any() and np.allclose(probs.sum(0), 1, atol=1e-4); \
+from iride_eaglet_processor.colour_residual import ColourResidualModel; \
+rmodel = ColourResidualModel(); print('residual model:', rmodel.describe()); \
 print('the processor imports and its cloud model runs offline, as user 1100')" \
  && rm -rf /opt/ipf-ime-msi-l1d/workdir/check

@@ -126,6 +126,9 @@ from iride_eaglet_processor.previews import make_l1d_previews, point_kml_at_rena
 from iride_eaglet_processor.colour_correction import (
     ColourCorrection, ColourCorrectionError, write_colour_product, L1D_GAIN, L1D_OFFSET,
 )
+from iride_eaglet_processor.colour_residual import (
+    ColourResidualModel, ColourResidualModelError, RESIDUAL_MODEL_DIR,
+)
 
 
 # --- Must match task_table.xml exactly -----------------------------------
@@ -134,7 +137,7 @@ from iride_eaglet_processor.colour_correction import (
 # PROCESSOR_VERSION is also written in the STAC of the product
 # (processing:software) and is the tag of the Docker image.
 PROCESSOR_NAME = "EAGLET2_L1D_PROC"
-PROCESSOR_VERSION = "01.03"
+PROCESSOR_VERSION = "01.04"
 TASK_NAME = "EAGLET2_L1D"
 TASK_VERSION = "01.00"
 
@@ -246,10 +249,11 @@ class StepTimer:
         return " | ".join(parts + [f"total {time.perf_counter() - self.start:.1f}"])
 
 
-def make_l1d_image(product, cc, logger):
+def make_l1d_image(product, cc, logger, residual_model=None):
     """
     Colour-corrects the product at full resolution with the method the AUX
-    file selects (cc, the ColourCorrection read from it), and puts the result
+    file selects (cc, the ColourCorrection read from it, plus Track C v2
+    residual chromaticity correction on LUT), and puts the result
     in IMG_DATA in place of the L1C image, under the same file name: COG, LZW
     (lossless), uint16 = reflectance x 10000 + 1000, 0 = no data. Returns the
     facts for the logs, the XML and the STAC entry.
@@ -260,7 +264,8 @@ def make_l1d_image(product, cc, logger):
     l1d_path = tif_path.with_name(f"{tif_path.stem}.L1D.tif")
     logger.progress("Running colour correction at full resolution")
     try:
-        info = write_colour_product(tif_path, gains, offsets, l1d_path, cc, logger)
+        info = write_colour_product(tif_path, gains, offsets, l1d_path, cc, logger,
+                                    residual_model=residual_model)
         l1d_path.replace(tif_path)                 # IMG_DATA now holds only the L1D image
     finally:
         if l1d_path.exists():
@@ -274,7 +279,7 @@ def make_l1d_image(product, cc, logger):
     return info
 
 
-def process_product(input_zip_path, cc, model, logger, timer, environment=None, baseline=None):
+def process_product(input_zip_path, cc, model, logger, timer, environment=None, baseline=None, residual_model=None):
     """
     input_zip_path: absolute Path to the L1C RGB3 product zip, as supplied
     by the Job Order. Extracted and enriched under its original (L1C)
@@ -357,7 +362,8 @@ def process_product(input_zip_path, cc, model, logger, timer, environment=None, 
 
     # --- the L1D image: colour correction, after the cloud mask ---------------------
     # The colour step reads the image again tile by tile.
-    l1d = make_l1d_image(product, cc, logger)
+    l1d = make_l1d_image(product, cc, logger, residual_model=residual_model)
+    release_freed_memory()
     timer.mark("colour correction", last_part=("COG writing", l1d["seconds_cog"]))
 
     # --- quicklooks drawn from the L1D image ---------------------------------------
@@ -506,6 +512,15 @@ def main():
         logger.info(f"[Stop] exit_code={EXIT_FAILURE}")
         sys.exit(EXIT_FAILURE)
     logger.info(f"Colour correction: {cc.describe()}, read from {cc.source}")
+    residual_model = None
+    if cc.method == "LUT":
+        try:    # verified now, before the cloud mask, so a broken model fails in seconds
+            residual_model = ColourResidualModel(RESIDUAL_MODEL_DIR, device=INFERENCE_DEVICE)
+        except ColourResidualModelError as e:
+            logger.error(f"Colour residual model check failed: {e}")
+            logger.info(f"[Stop] exit_code={EXIT_FAILURE}")
+            sys.exit(EXIT_FAILURE)
+        logger.info(f"Colour residual model: {residual_model.describe()}")
 
     # Environment and processing baseline of the L1D name: from the Job Order; if PDGS leaves one out or empty, the L1C's is kept, with a warning
     dyn = job_order["dyn_params"]
@@ -525,7 +540,8 @@ def main():
     try:
         model = load_cloud_model(logger)
         output_path = process_product(input_zip_path, cc, model, logger, timer,
-                                      environment=environment, baseline=baseline)
+                                      environment=environment, baseline=baseline,
+                                      residual_model=residual_model)
         # the name relative to the working directory, as PDGS reads it
         logger.info(f"OUTPUT_READY: {os.path.relpath(Path(output_path).resolve(), job_order['working_dir'])}")
         logger.info(f"[Stop] exit_code={EXIT_OK}")

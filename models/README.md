@@ -1,7 +1,10 @@
 # models/
 
-The processor's cloud model, **Clarity for IRIDE Eaglet II (float32)**, goes here as its package,
-unzipped exactly as delivered:
+The processor's two model packages go here, each as delivered.
+
+## Cloud model
+
+**Clarity for IRIDE Eaglet II (float32)**, unzipped exactly as delivered:
 
 ```
 models/clarity_eaglet2_fp32/
@@ -30,3 +33,24 @@ the Docker build context, and the image build checks `SHA256SUMS` again.
 
 A new Clarity release replaces the folder (same name, `clarity_eaglet2_fp32`), with a new processor
 version and Docker image.
+
+## Colour residual model (from version 01.04)
+
+**TrackC-v2 (float32)**, the colour residual model applied after the LUT, as its folder:
+
+```
+models/colour_residual_eaglet2_fp32/
+    fold_0.pt .. fold_3.pt    the four networks (ResNet-18 U-Net, PyTorch state dicts, float32, 57.5 MB each)
+    run_residual.py           the network and how a scene is read; the processor uses its functions
+    config.json               tile, overlap, bound of the change, flip averaging, list of networks
+    MODEL.md                  the model, its inputs and its scores
+    SHA256SUMS                the SHA-256 of every file above
+```
+
+It is checked the same way: against its `SHA256SUMS` before any processing at every run with the LUT method (a
+missing or changed file stops the processor with exit code 255), by `docker/build_image.sh` and again in the image
+build. It is kept privately with the delivered images; check a copy with:
+
+```bash
+(cd models/colour_residual_eaglet2_fp32 && sha256sum -c SHA256SUMS)
+```

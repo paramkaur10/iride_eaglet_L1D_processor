@@ -3,6 +3,32 @@
 All versions of the `EAGLET2_L1D_PROC` processor. The task version stays `01.00`, so the PDGS Job Orders do not
 change between processor versions.
 
+## 01.04 (11 Dec 2026)
+
+- **Colour residual model after the LUT**: with `<Method>` LUT, a deep-learning model built into the image refines
+  the colour of the LUT. The package `models/colour_residual_eaglet2_fp32/` (model TrackC-v2, version 2.0) holds
+  four networks of the same design (ResNet-18 U-Net, plain PyTorch), whose results are averaged. On the grid of
+  about 10 m of the vegetation share, each reads the L1C reflectance, the colour the LUT gives it and the vegetation
+  around, and predicts a small change of colour: at most a factor of about 1.6 per band, with the three factors
+  multiplying to 1, so the brightness is kept. The change is interpolated to every pixel and multiplied into the LUT
+  colour before saturated pixels are written white and before the display range is computed. CLASS_MODEL and
+  HYBRID are unchanged. On 31 A02 scenes, each scored with networks trained without its acquisition, the colour
+  error against Sentinel-2 L1C (CIELAB dE) is 7.17 against 7.27 with the LUT alone, and vegetation is shown green in
+  58% of cases against 47%; 19 of the 31 scenes improve.
+- **Checked like the cloud model**: the package is checked against its `SHA256SUMS` at every run, before any
+  processing (a missing or altered file stops the run with exit code 255), and when the image is built. The networks
+  are read one at a time, so the peak memory stays at about 2.5 GiB on products of about 100 Mpx. The model takes
+  about 100 s on 2 CPUs: about 8 minutes per product in all.
+- **Log and image tags**: the log names the model when it is loaded and gives, after the residual step, the size of
+  the grid, the time and the range of the change. The L1D image has a new tag, `COLOUR_RESIDUAL`.
+- **Docker image `ipf-ime-msi-l1d:01.04`**: the same base image and Python packages as 01.03, plus the model
+  package; `docker/build_image.sh` checks both model packages and puts them in the build context.
+
+Known limitation: the camera records some near-infrared light in all three bands, so a pixel gives three numbers for
+four unknowns. Green crops and bare soil, or trees and roofs, can arrive with the same colour, and the model
+recovers only part of the difference. The model was trained on the colour of the current LUT: a new LUT needs a new
+model package.
+
 ## 01.03 (8 Dec 2026)
 
 - **Colour AUX file for the A02 products**, valid from 1 Oct 2026:

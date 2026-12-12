@@ -391,7 +391,7 @@ def saturation_threshold(level):
     return min(SATURATED_DN, int(math.floor(level * (1 - SATURATION_MARGIN))))
 
 
-def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=1024, strip=512):
+def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=1024, strip=512, residual_model=None):
     """
     Colour-corrects the L1C image tif_path with cc's method and writes the
     L1D image to out_path: a Cloud Optimized GeoTIFF on the same grid, 3 bands
@@ -435,7 +435,7 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
         with rasterio.open(tif_path) as src:
             H, W = src.height, src.width
             equal_counts = np.zeros(65536, np.int64)       # the clipping level, found in the first pass
-            amap, f = None, 1
+            amap, delta_map, f = None, None, 1
             if cc.needs_around:
                 f = cc.block_factor(abs(src.transform.a))
                 nby, nbx = -(-H // f), -(-W // f)
@@ -456,11 +456,27 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
                     tot[r0 // f:r0 // f + hb] += np.moveaxis(
                         Xp.reshape(3, hb, f, nbx, f).sum((2, 4), dtype="float64"), 0, -1)
                     cnt[r0 // f:r0 // f + hb] += vp.reshape(hb, f, nbx, f).sum((1, 3))
-                amap = cc.around_map(np.where((cnt > 0.5 * f * f)[..., None],
-                                              tot / np.maximum(cnt, 1)[..., None], np.nan))
+                block_means = np.where((cnt > 0.5 * f * f)[..., None],
+                                       tot / np.maximum(cnt, 1)[..., None], np.nan)
+                del tot, cnt
+                amap = cc.around_map(block_means)
                 logger.info(f"Colour: vegetation around on {amap.shape[1]} x {amap.shape[0]} blocks of {f} x {f} pixels")
+                if residual_model is not None and cc.method == "LUT":
+                    t_res = time.perf_counter()
+                    logger.progress(f"Running residual colour correction ({residual_model.describe()})")
+                    delta_map = residual_model.predict_delta(block_means, amap, cc)
+                    logger.info(
+                        f"Colour residual: {residual_model.describe()} on {delta_map.shape[2]} x {delta_map.shape[1]} "
+                        f"blocks in {time.perf_counter() - t_res:.1f} s "
+                        f"(delta [{delta_map.min():+.3f}, {delta_map.max():+.3f}])"
+                    )
+                elif residual_model is not None:
+                    logger.info(f"Colour residual: skipped (method is {cc.method}, applies to LUT only)")
+                del block_means
                 level, n_equal = saturation_level_from_counts(equal_counts)
             else:
+                if residual_model is not None:
+                    logger.info(f"Colour residual: skipped (method is {cc.method}, applies to LUT only)")
                 level, n_equal = find_saturation_level(src, strip)
             threshold = saturation_threshold(level)
             if level is None:
@@ -478,7 +494,8 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
             n_tiles = -(-H // tile) * -(-W // tile)
             done, n_valid, n_saturated, n_pink = 0, 0, 0, 0
             with rasterio.open(tiles_path, "w", **profile) as dst:
-                dst.update_tags(COLOUR_METHOD=cc.method, COLOUR_AUX_FILE=cc.name,
+                extra_tags = {"COLOUR_RESIDUAL": residual_model.describe()} if delta_map is not None else {}
+                dst.update_tags(COLOUR_METHOD=cc.method, COLOUR_AUX_FILE=cc.name, **extra_tags,
                                 ENCODING="uint16 = reflectance * 10000 + 1000, 0 = no data",
                                 CALIBRATION="reflectance = DN * GAIN + OFFSET, product XML Rescaling_Factors",
                                 BRIGHTNESS="as delivered" if cc.method != "CLASS_MODEL"
@@ -501,6 +518,8 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
                             rho = dn[:, rr, cc_].T * gains + offsets
                             around = cc.around_at(amap, r0 + rr, c0 + cc_, f) if cc.needs_around else None
                             out = cc.apply(rho, around)
+                            if delta_map is not None:
+                                out = out * np.exp(residual_model.delta_at(delta_map, r0 + rr, c0 + cc_, f))
                             sat = (dn[:, rr, cc_] >= threshold).any(0)
                             if sat.any():       # white, not the purple the band gains give a clipped DN
                                 out[sat] = rho[sat].max(1, keepdims=True)
@@ -534,7 +553,9 @@ def write_colour_product(tif_path, gains, offsets, out_path, cc, logger, tile=10
         for p in (tiles_path, part_path):
             if p.exists():
                 p.unlink()
-    return dict(method=cc.method, aux_file=cc.name, aux_version=cc.version, valid_pixels=n_valid,
+    return dict(method=cc.method, aux_file=cc.name, aux_version=cc.version,
+                residual_model=residual_model.describe() if delta_map is not None else None,
+                valid_pixels=n_valid,
                 saturated_pixels=n_saturated, saturation_level=level, saturation_threshold=threshold,
                 saturation_equal_pixels=n_equal, pink_pixels=n_pink,
                 width=W, height=H, rescale=display_range(counts),

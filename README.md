@@ -14,11 +14,11 @@ processors.
 
 | | |
 |---|---|
-| Processor | `EAGLET2_L1D_PROC`, version **01.03** (task `EAGLET2_L1D`, version 01.00) |
+| Processor | `EAGLET2_L1D_PROC`, version **01.04** (task `EAGLET2_L1D`, version 01.00) |
 | Input | L1C RGB3 product (`1CSP__RGB3`); optionally a colour AUX file (`AXE1D_CLUT`) |
 | Output | L1D product (`1DSP__RGB3`), next to the input |
-| Docker image | `ipf-ime-msi-l1d:01.03` (Python 3.14, Debian trixie) |
-| Resources | 2 CPU threads, no GPU, no network; about 6 to 10 minutes per product |
+| Docker image | `ipf-ime-msi-l1d:01.04` (Python 3.14, Debian trixie) |
+| Resources | 2 CPU threads, no GPU, no network; about 8 minutes per product |
 
 ![Syracuse, IME04, 17 Oct 2026, through processor 01.02](docs/images/l1d_IME04_20261017T093952.jpg)
 
@@ -33,7 +33,7 @@ cloud mask and its cloud confidence, each drawn like the L1D quicklook. Five mor
 | [Interface Control Document](docs/EAGLET2_L1D_ICD.pdf) ([Word](docs/EAGLET2_L1D_ICD.docx)) | every interface with the PDGS: Docker image, Task Table, Job Order, inputs, the L1D product, log and exit codes |
 | [User Manual](docs/EAGLET2_L1D_User_Manual.pdf) ([Word](docs/EAGLET2_L1D_User_Manual.docx)) | installation, operation, using the L1D product, the auxiliary file configuration tool, troubleshooting and limitations |
 
-Both cover version 01.03 and follow the IRIDE PDGS documentation for processors.
+Both cover version 01.04 and follow the IRIDE PDGS documentation for processors.
 
 ## Contents
 
@@ -62,7 +62,7 @@ flowchart TD
         AUX --> UNZIP["<b>unzip</b> the L1C product"]
         UNZIP --> CAL["<b>read + calibrate</b><br/>DN to reflectance with the<br/>GAIN / OFFSET of the product XML"]
         CAL --> CLOUD["<b>cloud mask</b><br/>Clarity on 5 m and 15 m grids:<br/>CLM and COM"]
-        CLOUD --> COLOUR["<b>colour correction</b><br/>LUT, CLASS_MODEL or HYBRID,<br/>as the AUX file selects"]
+        CLOUD --> COLOUR["<b>colour correction</b><br/>LUT, CLASS_MODEL or HYBRID,<br/>as the AUX file selects;<br/>after the LUT, the colour residual model"]
         COLOUR --> COG["<b>COG writing</b><br/>the L1D image, in place<br/>of the L1C image"]
         COG --> QLK["<b>quicklooks</b><br/>PNG and JPEG from the L1D image"]
         QLK --> META["<b>metadata</b><br/>XML and STAC of the L1D product"]
@@ -85,7 +85,7 @@ In the PDGS the processor runs inside its Docker image, started by the PDGS wrap
 
 ```bash
 docker run --user 1100:600 --cpus 2 -v <WD>:<WD>:rw -w <WD> \
-    ipf-ime-msi-l1d:01.03 EAGLET2_L1D <WD>/JobOrder.<id>.xml
+    ipf-ime-msi-l1d:01.04 EAGLET2_L1D <WD>/JobOrder.<id>.xml
 ```
 
 - **Inputs** come only from the Job Order: the L1C product zip, the logging level, the environment and processing
@@ -101,7 +101,7 @@ docker run --user 1100:600 --cpus 2 -v <WD>:<WD>:rw -w <WD> \
 | Exit code | Meaning |
 |---|---|
 | `0` | done |
-| `255` | failure, including an unusable colour AUX file, a missing or altered cloud model package, and any error the processor does not catch itself |
+| `255` | failure, including an unusable colour AUX file, a missing or altered model package, and any error the processor does not catch itself |
 
 ## The L1D product
 
@@ -146,7 +146,7 @@ OFFSET from the `Rescaling_Factors` of the L1C product XML.
 
 | `<Method>` | What it does | Brightness |
 |---|---|---|
-| `LUT` | a colour balance, then a look-up table on ln(b1/b2), ln(b3/b2) and the share of vegetation in the ~70 m around each pixel; one table for the whole constellation | as delivered |
+| `LUT` | a colour balance, then a look-up table on ln(b1/b2), ln(b3/b2) and the share of vegetation in the ~70 m around each pixel; one table for the whole constellation; then the colour residual model | as delivered |
 | `CLASS_MODEL` | the class model: water, vegetation and built-up weights from Gaussian mixtures on the RGB triplet, one transform per class | close to Sentinel-2 |
 | `HYBRID` | the class model where it sees vegetation or water inside its training range, the LUT elsewhere | as delivered |
 
@@ -171,6 +171,23 @@ world. Its colour error against Sentinel-2 L1C (CIELAB dE, lower is better):
 |---|---|---|
 | as delivered | 11.1 | 9.6 |
 | **A02 LUT (built in)** | **7.6** | **7.6** |
+
+**Colour residual model** (from 01.04). After the LUT, a deep-learning model refines the colour. The package
+`models/colour_residual_eaglet2_fp32/` (TrackC-v2) holds four networks of the same design (ResNet-18 U-Net), read one
+at a time, whose results are averaged. On a grid of about 10 m, each reads the L1C reflectance, the colour of the LUT
+and the vegetation around, and predicts a small change of colour that keeps the brightness. It is checked against its
+`SHA256SUMS` at every run, like the cloud model (see [`models/README.md`](models/README.md)), and named in the log
+and in the image's `COLOUR_RESIDUAL` tag. On 31 A02 scenes, each scored with networks trained without its
+acquisition:
+
+| | colour error (dE) | vegetation shown green |
+|---|---|---|
+| A02 LUT alone | 7.27 | 47% |
+| **A02 LUT and residual model (01.04)** | **7.17** | **58%** |
+
+The gain is limited by the camera: every band records some near-infrared light, so a pixel gives three numbers for
+four unknowns, and green crops and bare soil, or trees and roofs, can arrive with the same colour. The model was
+trained on the colour of the current LUT, so a new LUT needs a new model package.
 
 The earlier A01 LUT of versions 01.01 and 01.02 is shown product by product with Sentinel-2 in
 [`docs/colour_lut.md`](docs/colour_lut.md). The LUT is fitted offline with the tools in [`tools/`](tools/README.md).
@@ -208,9 +225,10 @@ Python 3.10 or newer:
 ```bash
 pip install -r requirements.txt
 cd models && unzip clarity_eaglet2_fp32_20261124.zip    # the cloud model package, see models/README.md
+# and the colour residual model package in models/colour_residual_eaglet2_fp32/
 ```
 
-The cloud model package is not in this repository; the processor stops with exit code 255 without it.
+The two model packages are not in this repository; the processor stops with exit code 255 without them.
 
 ## Docker image
 
@@ -219,7 +237,7 @@ The image follows the PDGS build of the previous Eaglet-2 processor: the same pr
 digest to the copy 01.01 was built on, so its system libraries match 01.01's.
 `EAGLET2_L1D`, the entry point, runs `process_l1c.py`. Nothing is downloaded at run time.
 
-On a machine with Docker and internet, with the cloud model package unzipped in `models/`:
+On a machine with Docker and internet, with both model packages in `models/`:
 
 ```bash
 docker/build_image.sh                                 # builds ipf-ime-msi-l1d:<version of task_table.xml>
@@ -228,9 +246,9 @@ docker/build_image.sh --save                          # dist/IPF-IME-MSI-L1D-<ve
 ```
 
 - `build_image.sh` makes the build context in `dist/build/` (the repository as a zip, the pinned package list
-  [`docker/Eaglet-2-L1D-requirements-trixie.txt`](docker/Eaglet-2-L1D-requirements-trixie.txt) and the cloud model
-  package), builds the image and checks in it, as user 1100 and offline, that the processor imports and the cloud
-  model runs. It also writes the image's package list to `dist/`.
+  [`docker/Eaglet-2-L1D-requirements-trixie.txt`](docker/Eaglet-2-L1D-requirements-trixie.txt) and the two model
+  packages), builds the image and checks in it, as user 1100 and offline, that the processor imports, the cloud
+  model runs and the colour residual model loads. It also writes the image's package list to `dist/`.
 - `test_image.sh` runs the image as user 1100:600 with only the working directory mounted and the Task Table's
   CPUs, and stricter than PDGS: with no network and a read-only file system. It checks the exit code, the log, the
   output's name, owner and content, the XML and the STAC and, given a reference L1D of the same product, that the
@@ -249,7 +267,7 @@ process_l1c.py              the processor (entry point)
 task_table.xml              the processor's Task Table for PDGS
 requirements.txt            Python packages (the image pins them in docker/)
 aux/                        the built-in colour AUX file
-models/README.md            where the cloud model package goes (not in git)
+models/README.md            where the two model packages go (not in git)
 src/iride_eaglet_processor/
     job_order.py            Job Order
     pdgs_logger.py          PDGS log format
@@ -262,6 +280,7 @@ src/iride_eaglet_processor/
     masks.py                CLM and COM
     stats.py                cloud statistics
     colour_correction.py    LUT, class model, hybrid; the L1D image (COG)
+    colour_residual.py      the colour residual model after the LUT, checked against its SHA256SUMS
     previews.py             quicklooks from the L1D image
     product_xml.py          L1D header of the product XML
     metadata.py             STAC item of the L1D product
@@ -278,6 +297,7 @@ context.
 
 | Version | Date | Changes |
 |---|---|---|
+| 01.04 | 11 Dec 2026 | colour residual model after the LUT (4 networks, checked against its SHA256SUMS); `COLOUR_RESIDUAL` image tag |
 | 01.03 | 8 Dec 2026 | colour AUX file for the A02 products, valid from 1 Oct 2026; saturated pixels found at the L1C's own clipping level; less memory on large scenes |
 | 01.02 | 24 Nov 2026 | cloud mask by Clarity; saturated pixels white; new quicklook stretch; lower memory peak; built-in colour AUX file valid from 17 Oct 2026 |
 | 01.01 | 20 Oct 2026 | reads the colour AUX file as PDGS gives it (zipped) and checks it first; cloud where the cloud confidence is at least 0.5; the A01 LUT built in |
