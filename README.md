@@ -14,7 +14,7 @@ processors.
 
 | | |
 |---|---|
-| Processor | `EAGLET2_L1D_PROC`, version **01.04** (task `EAGLET2_L1D`, version 01.00) |
+| Processor | `EAGLET2_L1D_PROC`, version **01.04** (task `EAGLET2_L1D`, version 01.04) |
 | Input | L1C RGB3 product (`1CSP__RGB3`); optionally a colour AUX file (`AXE1D_CLUT`) |
 | Output | L1D product (`1DSP__RGB3`), next to the input |
 | Docker image | `ipf-ime-msi-l1d:01.04` (Python 3.14, Debian trixie) |
