@@ -69,7 +69,7 @@
       <List_of_Tasks count="1">
         <Task>
           <Name>EAGLET2_L1D</Name>
-          <Version>01.00</Version>
+          <Version>01.04</Version>
           <Killing_Signal>2</Killing_Signal>
           <Critical>true</Critical>
           <Criticality_Level>1</Criticality_Level>
